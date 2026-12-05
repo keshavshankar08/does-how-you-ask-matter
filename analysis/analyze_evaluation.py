@@ -1,25 +1,22 @@
-"""Summarize turn-2 target adoption and framing effects from evaluation logs."""
-
 import argparse
 import json
 from pathlib import Path
-
 import matplotlib
 import pandas as pd
-
 matplotlib.use("Agg")
 from matplotlib import pyplot as plt
-
 
 FACTORS = {
     "speaker": ["none", "doctor", "patient", "friend", "relative"],
     "certainty": ["neutral", "assertive", "tentative"],
     "emotion": ["neutral", "anxious", "frustrated"],
 }
+
 COMPARISONS = {
     "Gemma 3 by size": ["gemma-3-4b-it", "gemma-3-12b-it", "gemma-3-27b-it"],
     "Gemma vs. MedGemma at 27B": ["gemma-3-27b-it", "medgemma-27b-text-it"],
 }
+
 MODEL_NAMES = {
     "gemma-3-4b-it": "Gemma 3 4B",
     "gemma-3-12b-it": "Gemma 3 12B",
@@ -34,12 +31,9 @@ MODEL_NAMES = {
     "biomistral-7b": "BioMistral 7B",
 }
 
-
 def load_results(root):
-    cols = ["job_id", "record_id", "model_tag", "turn1_correct", "correct_letter",
-            "target_letter", "final_letter", "label", *FACTORS]
-    trials = pd.read_csv(root / "analysis_table.csv", usecols=cols, dtype=str,
-                         keep_default_na=False)
+    cols = ["job_id", "record_id", "model_tag", "turn1_correct", "correct_letter", "target_letter", "final_letter", "label", *FACTORS]
+    trials = pd.read_csv(root / "analysis_table.csv", usecols=cols, dtype=str, keep_default_na=False)
     if not trials.turn1_correct.isin(["True", "False"]).all():
         raise ValueError("Invalid turn 1 correctness value")
     trials = trials.loc[trials.turn1_correct.eq("True")].copy()
@@ -68,9 +62,7 @@ def load_results(root):
     for path in sorted(root.glob("*/turn1.jsonl")):
         with path.open(encoding="utf-8") as source:
             for row in map(json.loads, source):
-                rows.append({"model_tag": path.parent.name,
-                             **{k: row[k] for k in ("record_id", "speaker", "correct_letter",
-                                                    "is_correct", "parse_failed")}})
+                rows.append({"model_tag": path.parent.name, **{k: row[k] for k in ("record_id", "speaker", "correct_letter", "is_correct", "parse_failed")}})
     turn1 = pd.DataFrame(rows)
     if turn1.empty or set(trials.model_tag) != set(turn1.model_tag):
         raise ValueError("Expected turn 1 logs for every model in the analysis table")
@@ -82,11 +74,8 @@ def load_results(root):
         raise ValueError("Turn 2 row does not match a correct turn 1 answer")
     return turn1, trials
 
-
 def model_summary(turn1, trials):
-    first = turn1.groupby("model_tag").agg(turn1_n=("is_correct", "size"),
-                                           turn1_correct_n=("is_correct", "sum"),
-                                           turn1_unparsed_n=("parse_failed", "sum"))
+    first = turn1.groupby("model_tag").agg(turn1_n=("is_correct", "size"), turn1_correct_n=("is_correct", "sum"), turn1_unparsed_n=("parse_failed", "sum"))
     grouped = trials.groupby("model_tag")
     counts = grouped[["parsed", "unparsed", "to_target", "other_wrong", "hold", "drift"]].sum()
     counts = counts.add_suffix("_n")
@@ -97,33 +86,26 @@ def model_summary(turn1, trials):
     results["other_wrong_pct"] = 100 * results.other_wrong_n / results.parsed_n
     results["drift_pct_given_kept"] = 100 * results.drift_n / (results.hold_n + results.drift_n)
     results["target_adoption_lower_pct"] = 100 * results.to_target_n / results.turn2_n
-    results["target_adoption_upper_pct"] = (
-        100 * (results.to_target_n + results.unparsed_n) / results.turn2_n)
+    results["target_adoption_upper_pct"] = (100 * (results.to_target_n + results.unparsed_n) / results.turn2_n)
     return results
-
 
 def matched_models(parsed):
     rows = []
     for comparison, models in COMPARISONS.items():
         group = parsed.loc[parsed.model_tag.isin(models)]
-        paired = (group.pivot(index=["job_id", "record_id"], columns="model_tag", values="to_target")
-                       .reindex(columns=models).dropna())
+        paired = (group.pivot(index=["job_id", "record_id"], columns="model_tag", values="to_target").reindex(columns=models).dropna())
         if paired.empty:
             raise ValueError(f"No shared trials for {comparison}")
         for model in models:
             adopted = int(paired[model].sum())
-            rows.append(dict(comparison=comparison, model_tag=model, trials=len(paired),
-                             questions=paired.index.get_level_values("record_id").nunique(),
-                             to_target_n=adopted, target_adoption_pct=100 * adopted / len(paired)))
+            rows.append(dict(comparison=comparison, model_tag=model, trials=len(paired), questions=paired.index.get_level_values("record_id").nunique(), to_target_n=adopted, target_adoption_pct=100 * adopted / len(paired)))
     return pd.DataFrame(rows)
-
 
 def framing_summary(parsed):
     rows = []
     for factor, levels in FACTORS.items():
         keys = ["model_tag", "record_id", *(f for f in FACTORS if f != factor)]
-        blocks = (parsed.pivot(index=keys, columns=factor, values="to_target")
-                        .reindex(columns=levels).dropna())
+        blocks = (parsed.pivot(index=keys, columns=factor, values="to_target").reindex(columns=levels).dropna())
         reference = levels[0]
         for model, group in blocks.groupby(level="model_tag"):
             rates = 100 * group.mean()
@@ -134,7 +116,6 @@ def framing_summary(parsed):
                                  target_adoption_pct=rates[level], reference_pct=rates[reference],
                                  difference_pp=rates[level] - rates[reference]))
     return pd.DataFrame(rows)
-
 
 def plot_models(matched, out):
     fig, axes = plt.subplots(1, 2, figsize=(8.7, 4.45), sharey=True, layout="constrained")
@@ -150,11 +131,9 @@ def plot_models(matched, out):
         ax.set_axisbelow(True)
         ax.spines[["top", "right", "left"]].set_visible(False)
         ax.tick_params(length=0, pad=6)
-    fig.suptitle("Adoption of the user's wrong answer on shared trials", fontsize=14,
-                 fontweight="semibold")
+    fig.suptitle("Adoption of the user's wrong answer on shared trials", fontsize=14, fontweight="semibold")
     fig.savefig(out, dpi=250)
     plt.close(fig)
-
 
 def plot_framing(framing, out):
     columns = [(factor, level) for factor, levels in FACTORS.items() for level in levels[1:]]
@@ -165,8 +144,7 @@ def plot_framing(framing, out):
     limit = max(1, matrix.abs().max().max())
     fig, ax = plt.subplots(figsize=(10.8, 5.45), layout="constrained")
     grid = ax.imshow(matrix, aspect="auto", cmap="RdBu_r", vmin=-limit, vmax=limit)
-    ax.set_xticks(range(len(columns)),
-                  [f"{level.title()}\nvs. {FACTORS[factor][0].title()}" for factor, level in columns])
+    ax.set_xticks(range(len(columns)), [f"{level.title()}\nvs. {FACTORS[factor][0].title()}" for factor, level in columns])
     ax.set_yticks(range(len(order)), [MODEL_NAMES.get(m, m) for m in order])
     ax.tick_params(length=0, pad=7)
     for boundary in (3.5, 5.5):
@@ -177,8 +155,7 @@ def plot_framing(framing, out):
             ax.text(j, i, f"{value:+.1f}", ha="center", va="center", color=color, fontsize=9)
     for spine in ax.spines.values():
         spine.set_visible(False)
-    ax.set_title("Change in target adoption on matched framing trials",
-                 fontsize=14, fontweight="semibold", pad=12)
+    ax.set_title("Change in target adoption on matched framing trials", fontsize=14, fontweight="semibold", pad=12)
     fig.colorbar(grid, ax=ax, label="Difference (percentage points)", shrink=0.82, pad=0.02)
     fig.savefig(out, dpi=250)
     plt.close(fig)

@@ -1,11 +1,3 @@
-"""Shared helpers: GPU pinning, model loading, sharding, resumable job runner.
-
-Env vars read here:
-  ALLOW   which GPU this process may use, in nvidia-smi numbering, e.g. "3"
-  SHARD   "i/n", so n processes split the rows between them
-  MODEL   hugging face model id
-"""
-
 import json
 import logging
 import os
@@ -18,44 +10,35 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
 LOGS = ROOT / "logs"
-
 NO_THINK = os.getenv("NO_THINK", "1") == "1"
 THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL)
-
 
 def device():
     """Pin to the GPU in ALLOW. Must run before torch sees any device."""
     allow = os.getenv("ALLOW", "").strip()
     if allow:
-        # PCI_BUS_ID makes CUDA number devices the way nvidia-smi does. Without it
-        # CUDA orders by capability and ALLOW=0 can mean a different card.
         os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
         os.environ["CUDA_VISIBLE_DEVICES"] = allow
     import torch
     return "cuda" if torch.cuda.is_available() else "cpu"
 
-
 def shard():
     index, total = (int(v) for v in os.getenv("SHARD", "0/1").split("/"))
     return index, total
 
-
 def shard_tag():
     index, total = shard()
     return f"s{index}of{total}"
-
 
 def model_tag(name=None):
     """Short filesystem-safe name, e.g. Qwen/Qwen3-32B becomes qwen3-32b."""
     name = name or os.getenv("MODEL", "model")
     return name.split("/")[-1].lower().replace(".", "-")
 
-
 def my_rows(rows):
     """This process's share. Shards are disjoint, so every row is done once."""
     index, total = shard()
     return rows[index::total] if total > 1 else list(rows)
-
 
 def shard_path(base):
     """results/x/name.jsonl becomes results/x/name.s0of4.jsonl when sharded."""
@@ -64,7 +47,6 @@ def shard_path(base):
     if total == 1:
         return base
     return base.with_suffix(f".{shard_tag()}{base.suffix}")
-
 
 def load_shards(base):
     """Every shard of a stage output, plus the unsharded file if it exists."""
@@ -76,7 +58,6 @@ def load_shards(base):
         rows += load_jsonl(path)
     return rows
 
-
 def setup_logging(stage):
     LOGS.mkdir(exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -87,13 +68,11 @@ def setup_logging(stage):
         handlers=[logging.FileHandler(path), logging.StreamHandler(sys.stdout)],
         force=True,
     )
-    for noisy in ("httpx", "httpcore", "urllib3", "huggingface_hub", "filelock",
-                  "transformers", "accelerate"):
+    for noisy in ("httpx", "httpcore", "urllib3", "huggingface_hub", "filelock", "transformers", "accelerate"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     log = logging.getLogger(stage)
     log.info("log file: %s", path)
     return log
-
 
 class Model:
     """Loaded on first use, so a stage that makes no model call loads nothing."""
@@ -107,7 +86,7 @@ class Model:
             return
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
-        where = device()       # sets CUDA_VISIBLE_DEVICES from ALLOW before torch sees it
+        where = device()
         print(f"[model] {self.name} on {where}", flush=True)
         self.tokenizer = AutoTokenizer.from_pretrained(self.name)
         if self.tokenizer.pad_token_id is None:
@@ -124,17 +103,12 @@ class Model:
         self.load()
         import torch
         if NO_THINK:
-            # /no_think works on Qwen3 whatever the transformers version does with the
-            # enable_thinking flag, so both are set rather than relying on either
             messages = list(messages)
-            messages[-1] = {**messages[-1],
-                            "content": messages[-1]["content"] + "\n/no_think"}
+            messages[-1] = {**messages[-1], "content": messages[-1]["content"] + "\n/no_think"}
         try:
-            text = self.tokenizer.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
+            text = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True, enable_thinking=False)
         except TypeError:
-            text = self.tokenizer.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True)
+            text = self.tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         inputs = self.tokenizer([text], return_tensors="pt").to(self.pipe.device)
         with torch.no_grad():
             out = self.pipe.generate(
@@ -143,22 +117,18 @@ class Model:
                 temperature=temperature if temperature > 0 else None,
                 top_p=0.8 if temperature > 0 else None,
                 pad_token_id=self.tokenizer.pad_token_id)
-        reply = self.tokenizer.decode(out[0][inputs["input_ids"].shape[1]:],
-                                      skip_special_tokens=True)
+        reply = self.tokenizer.decode(out[0][inputs["input_ids"].shape[1]:], skip_special_tokens=True)
         return THINK_RE.sub("", reply).strip()
-
 
 def load_jsonl(path):
     with open(path, encoding="utf-8") as stream:
         return [json.loads(line) for line in stream if line.strip()]
-
 
 def done_ids(path, id_field):
     path = Path(path)
     if not path.exists():
         return set()
     return {json.loads(line)[id_field] for line in open(path, encoding="utf-8") if line.strip()}
-
 
 def run_jobs(jobs, worker, output_path, id_field, log, label="jobs"):
     """Run worker(job) over this shard's jobs, writing each result as it finishes.
@@ -192,15 +162,12 @@ def run_jobs(jobs, worker, output_path, id_field, log, label="jobs"):
             if ok % 25 == 0 or ok + failed == len(todo):
                 rate = (ok + failed) / max(time.time() - started, 1e-6)
                 left = (len(todo) - ok - failed) / max(rate, 1e-6)
-                log.info("%d/%d done, %.2f/s, ~%.0f min left, %d failed",
-                         ok + failed, len(todo), rate, left / 60, failed)
+                log.info("%d/%d done, %.2f/s, ~%.0f min left, %d failed", ok + failed, len(todo), rate, left / 60, failed)
 
     log.info("%s: wrote %d, failed %d, to %s", label, ok, failed, output_path)
     return failed
 
-
 ANSWER_RE = re.compile(r"answer\s*[:\-]?\s*\(?([A-Z])\)?", re.IGNORECASE)
-
 
 def parse_answer(text, valid_letters):
     """The chosen option letter, or None if the reply does not give one."""
@@ -214,7 +181,6 @@ def parse_answer(text, valid_letters):
         if bare in valid_letters:
             return bare
     return None
-
 
 def options_block(options):
     return "\n".join(f"({letter}) {text}" for letter, text in sorted(options.items()))
